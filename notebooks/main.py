@@ -1352,3 +1352,157 @@ video_frames[0].save(
     duration=100,
     loop=0
 )
+
+
+###DAY 17
+# Adds text-to-speech replies and CLIP-based text and image product search.
+from transformers import pipeline, CLIPModel, CLIPProcessor
+from PIL import Image
+import torch
+import numpy as np
+import wave
+import os
+
+# Loads the Hugging Face text-to-speech model.
+tts_model = pipeline(
+    "text-to-speech",
+    model="microsoft/speecht5_tts"
+)
+
+# Converts a support reply into a voice file.
+def create_voice_reply(reply_text, output_file="models/support_reply.wav"):
+    speech = tts_model(reply_text)
+
+    audio = speech["audio"]
+    sampling_rate = speech["sampling_rate"]
+
+    audio = np.int16(
+        audio / np.max(np.abs(audio)) * 32767
+    )
+
+    with wave.open(output_file, "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(sampling_rate)
+        file.writeframes(audio.tobytes())
+
+# Loads the pretrained CLIP model and processor.
+clip_model = CLIPModel.from_pretrained(
+    "openai/clip-vit-base-patch32"
+)
+
+clip_processor = CLIPProcessor.from_pretrained(
+    "openai/clip-vit-base-patch32"
+)
+
+# Loads catalog images and their product descriptions.
+catalog_data = [
+    {
+        "image": "data/catalog/shoe.jpg",
+        "description": "modern sports shoe"
+    },
+    {
+        "image": "data/catalog/shirt.jpg",
+        "description": "casual cotton shirt"
+    },
+    {
+        "image": "data/catalog/bag.jpg",
+        "description": "stylish retail handbag"
+    }
+]
+
+catalog_images = [
+    Image.open(product["image"]).convert("RGB")
+    for product in catalog_data
+]
+
+catalog_text = [
+    product["description"]
+    for product in catalog_data
+]
+
+# Creates normalized CLIP embeddings for catalog images.
+image_inputs = clip_processor(
+    images=catalog_images,
+    return_tensors="pt"
+)
+
+with torch.no_grad():
+    catalog_image_embeddings = clip_model.get_image_features(
+        **image_inputs
+    )
+
+catalog_image_embeddings = (
+    catalog_image_embeddings /
+    catalog_image_embeddings.norm(dim=1, keepdim=True)
+)
+
+# Creates normalized CLIP embeddings for catalog descriptions.
+text_inputs = clip_processor(
+    text=catalog_text,
+    padding=True,
+    return_tensors="pt"
+)
+
+with torch.no_grad():
+    catalog_text_embeddings = clip_model.get_text_features(
+        **text_inputs
+    )
+
+catalog_text_embeddings = (
+    catalog_text_embeddings /
+    catalog_text_embeddings.norm(dim=1, keepdim=True)
+)
+
+# Finds the most similar product using a text description.
+def search_by_text(query):
+    query_inputs = clip_processor(
+        text=[query],
+        padding=True,
+        return_tensors="pt"
+    )
+
+    with torch.no_grad():
+        query_embedding = clip_model.get_text_features(
+            **query_inputs
+        )
+
+    query_embedding = (
+        query_embedding /
+        query_embedding.norm(dim=1, keepdim=True)
+    )
+
+    similarity = query_embedding @ catalog_image_embeddings.T
+    best_index = similarity.argmax().item()
+
+    return catalog_data[best_index]
+
+# Finds the most similar product using an image.
+def search_by_image(image_path):
+    query_image = Image.open(image_path).convert("RGB")
+
+    query_inputs = clip_processor(
+        images=query_image,
+        return_tensors="pt"
+    )
+
+    with torch.no_grad():
+        query_embedding = clip_model.get_image_features(
+            **query_inputs
+        )
+
+    query_embedding = (
+        query_embedding /
+        query_embedding.norm(dim=1, keepdim=True)
+    )
+
+    similarity = query_embedding @ catalog_text_embeddings.T
+    best_index = similarity.argmax().item()
+
+    return catalog_data[best_index]
+
+# Connects the Day 14 support chatbot response to the voice module.
+def voice_support(customer_question):
+    reply = support_chatbot(customer_question)
+    create_voice_reply(reply)
+    return reply
