@@ -1237,3 +1237,47 @@ def support_chatbot(customer_question):
 # Saves the Day 14 review summary for the assistant module.
 with open("models/review_summary.json", "w", encoding="utf-8") as file:
     json.dump({"review_summary": review_summary}, file, indent=4)
+
+
+###DAY 15
+# Generates reproducible on-brand marketing images with Stable Diffusion.
+from diffusers import StableDiffusionPipeline
+import torch
+
+# Loads the pretrained Stable Diffusion model.
+model_id = "runwayml/stable-diffusion-v1-5"
+
+diffusion_pipeline = StableDiffusionPipeline.from_pretrained(
+    model_id,
+    torch_dtype=torch.float16
+)
+
+diffusion_pipeline = diffusion_pipeline.to("cuda")
+
+# Creates a small prompt library using product metadata.
+product_prompts = {
+    "shoe": "professional product photo of a shoe, modern retail style, studio lighting, clean background",
+    "shirt": "professional product photo of a shirt, modern retail style, studio lighting, clean background",
+    "bag": "professional product photo of a bag, modern retail style, studio lighting, clean background"
+}
+
+negative_prompt = (
+    "blurry, low quality, distorted, duplicate, watermark, text"
+)
+
+# Generates the same approved image again when the same seed is used.
+seed = 42
+
+generator = torch.Generator(device="cuda").manual_seed(seed)
+
+prompt = product_prompts["shoe"]
+
+marketing_image = diffusion_pipeline(
+    prompt=prompt,
+    negative_prompt=negative_prompt,
+    guidance_scale=7.5,
+    generator=generator
+).images[0]
+
+# Saves the Day 15 generated marketing image.
+marketing_image.save("models/marketing_product_image.png")
