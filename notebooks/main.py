@@ -1169,3 +1169,71 @@ print(
 bert_tokenizer.save_pretrained("models/bert_tokenizer")
 bert_sentiment_model.save_pretrained("models/bert_sentiment")
 ticket_model.save_pretrained("models/bert_ticket_router")
+
+
+###DAY 14
+# Adds review summarization and a grounded support chatbot with conversation history.
+import os
+import json
+from transformers import pipeline
+from openai import OpenAI
+
+# Loads a pretrained review summarization model.
+review_summarizer = pipeline("summarization", model="facebook/bart-large-cnn")
+
+# Combines several reviews and creates one theme summary.
+review_text = " ".join(reviews_df["text"].astype(str).head(20).tolist())
+
+review_text = review_text[:4000]
+
+review_summary = review_summarizer(
+    review_text, max_length=150, min_length=40, do_sample=False
+)[0]["summary_text"]
+
+print("Review Summary:", review_summary)
+
+# Loads the product and store policy information.
+with open("data/product_policy.txt", "r", encoding="utf-8") as file:
+    product_policy = file.read()
+
+# Loads the OpenAI API key from the environment.
+api_key = os.getenv("OPENAI_API_KEY")
+
+if not api_key:
+    raise ValueError("OPENAI_API_KEY is not set")
+
+client = OpenAI(api_key=api_key)
+
+# Stores the chatbot conversation history.
+conversation_history = []
+
+
+# Answers customer questions using only the product and policy information.
+def support_chatbot(customer_question):
+    conversation_history.append({"role": "user", "content": customer_question})
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are the RetailMind customer support assistant. "
+                "Give short, polite and helpful answers. "
+                "Answer only from the product and policy information below. "
+                "If the answer is unavailable, say that the information is unavailable.\n\n"
+                f"Product and policy information:\n{product_policy}"
+            ),
+        }
+    ] + conversation_history
+
+    response = client.chat.completions.create(model="gpt-4o-mini", messages=messages)
+
+    answer = response.choices[0].message.content
+
+    conversation_history.append({"role": "assistant", "content": answer})
+
+    return answer
+
+
+# Saves the Day 14 review summary for the assistant module.
+with open("models/review_summary.json", "w", encoding="utf-8") as file:
+    json.dump({"review_summary": review_summary}, file, indent=4)
