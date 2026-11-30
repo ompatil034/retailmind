@@ -1506,3 +1506,138 @@ def voice_support(customer_question):
     reply = support_chatbot(customer_question)
     create_voice_reply(reply)
     return reply
+
+
+###DAY 18
+# Builds and saves a searchable product and policy knowledge base using embeddings and FAISS.
+import json
+import faiss
+from sentence_transformers import SentenceTransformer
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_core.documents import Document
+
+# Loads product metadata.
+products_df = pd.read_csv(
+    "data/styles.csv",
+    on_bad_lines="skip"
+)
+
+# Converts each product into a document with metadata.
+documents = []
+
+for _, row in products_df.dropna(subset=["productDisplayName"]).iterrows():
+    product_text = (
+        f"Product: {row.get('productDisplayName', '')}. "
+        f"Category: {row.get('masterCategory', '')}. "
+        f"Subcategory: {row.get('subCategory', '')}. "
+        f"Article type: {row.get('articleType', '')}. "
+        f"Colour: {row.get('baseColour', '')}. "
+        f"Usage: {row.get('usage', '')}."
+    )
+
+    documents.append(
+        Document(
+            page_content=product_text,
+            metadata={
+                "source": "product_catalog",
+                "product_id": str(row.get("id", ""))
+            }
+        )
+    )
+
+# Loads the store policy and FAQ document.
+with open("data/product_policy.txt", "r", encoding="utf-8") as file:
+    policy_text = file.read()
+
+documents.append(
+    Document(
+        page_content=policy_text,
+        metadata={"source": "policy_faq"}
+    )
+)
+
+# Splits the documents into small overlapping chunks.
+text_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=500,
+    chunk_overlap=50
+)
+
+chunks = text_splitter.split_documents(documents)
+
+# Creates sentence embeddings for every chunk.
+embedding_model = SentenceTransformer(
+    "all-MiniLM-L6-v2"
+)
+
+chunk_texts = [
+    chunk.page_content
+    for chunk in chunks
+]
+
+chunk_embeddings = embedding_model.encode(
+    chunk_texts,
+    convert_to_numpy=True,
+    normalize_embeddings=True
+).astype("float32")
+
+# Stores the embeddings in a FAISS vector index.
+vector_index = faiss.IndexFlatIP(
+    chunk_embeddings.shape[1]
+)
+
+vector_index.add(chunk_embeddings)
+
+# Saves the FAISS index.
+faiss.write_index(
+    vector_index,
+    "models/retailmind_knowledge.index"
+)
+
+# Saves the chunk text and metadata.
+chunk_data = [
+    {
+        "text": chunk.page_content,
+        "metadata": chunk.metadata
+    }
+    for chunk in chunks
+]
+
+with open(
+    "models/retailmind_knowledge.json",
+    "w",
+    encoding="utf-8"
+) as file:
+    json.dump(
+        chunk_data,
+        file,
+        indent=4
+    )
+
+# Searches the knowledge base and returns the most relevant chunks.
+def semantic_search(query, top_k=3):
+    query_embedding = embedding_model.encode(
+        [query],
+        convert_to_numpy=True,
+        normalize_embeddings=True
+    ).astype("float32")
+
+    scores, indexes = vector_index.search(
+        query_embedding,
+        top_k
+    )
+
+    results = []
+
+    for score, index in zip(scores[0], indexes[0]):
+        results.append({
+            "text": chunk_data[index]["text"],
+            "metadata": chunk_data[index]["metadata"],
+            "score": float(score)
+        })
+
+    return results
+
+# Tests semantic retrieval with a sample customer question.
+sample_results = semantic_search(
+    "What is the return policy?"
+)
