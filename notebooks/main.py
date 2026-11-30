@@ -1641,3 +1641,89 @@ def semantic_search(query, top_k=3):
 sample_results = semantic_search(
     "What is the return policy?"
 )
+
+
+###DAY 19
+
+# Builds a grounded RAG assistant using the Day 18 knowledge base.
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
+
+# Loads the LLM using the API key from the environment.
+rag_llm = ChatOpenAI(
+    model="gpt-4o-mini",
+    temperature=0
+)
+
+# Creates a prompt that allows answers only from retrieved context.
+rag_prompt = ChatPromptTemplate.from_template(
+    """
+You are the RetailMind support assistant.
+
+Answer the question using only the provided context.
+If the answer is not available in the context, say:
+"I could not find this information in the knowledge base."
+
+Include the source names used in the answer.
+
+Context:
+{context}
+
+Question:
+{question}
+
+Answer:
+"""
+)
+
+# Connects the grounded prompt to the LLM.
+rag_chain = rag_prompt | rag_llm
+
+# Retrieves supporting passages and generates a grounded answer.
+def rag_assistant(question, top_k=3):
+    retrieved_results = semantic_search(
+        question,
+        top_k=top_k
+    )
+
+    context_parts = []
+
+    for result in retrieved_results:
+        source = result["metadata"].get("source", "unknown")
+
+        context_parts.append(
+            f"Source: {source}\n"
+            f"Passage: {result['text']}"
+        )
+
+    context = "\n\n".join(context_parts)
+
+    response = rag_chain.invoke({
+        "context": context,
+        "question": question
+    })
+
+    return {
+        "answer": response.content,
+        "supporting_passages": retrieved_results
+    }
+
+# Tests the grounded assistant with a sample question.
+rag_result = rag_assistant(
+    "What is the return policy?"
+)
+
+print("Answer:")
+print(rag_result["answer"])
+
+print("\nSupporting Passages:")
+
+for passage in rag_result["supporting_passages"]:
+    print("Source:", passage["metadata"].get("source"))
+    print("Text:", passage["text"])
+    print()
+
+# Replaces the Day 14 chatbot with the grounded RAG assistant.
+def support_chatbot(customer_question):
+    result = rag_assistant(customer_question)
+    return result["answer"]
