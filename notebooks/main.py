@@ -1281,3 +1281,74 @@ marketing_image = diffusion_pipeline(
 
 # Saves the Day 15 generated marketing image.
 marketing_image.save("models/marketing_product_image.png")
+
+
+###DAY 16
+
+# Creates product image variations and a short promo video using Diffusers.
+from diffusers import StableDiffusionImg2ImgPipeline, DiffusionPipeline
+from PIL import Image
+import torch
+
+# Loads the Day 15 Stable Diffusion model for image-to-image generation.
+img2img_pipeline = StableDiffusionImg2ImgPipeline.from_pretrained(
+    "runwayml/stable-diffusion-v1-5",
+    torch_dtype=torch.float16
+).to("cuda")
+
+# Loads and prepares a catalog product image.
+init_image = Image.open("data/product_image.jpg").convert("RGB")
+init_image = init_image.resize((512, 512))
+
+prompt = "professional retail product photo, modern style, studio lighting, clean background"
+negative_prompt = "blurry, distorted, low quality, watermark, text"
+
+# Creates product variations using different strengths and guidance values.
+variations = []
+
+settings = [
+    (0.3, 7.0),
+    (0.5, 7.5),
+    (0.7, 8.0)
+]
+
+for i, (strength, guidance) in enumerate(settings):
+
+    generator = torch.Generator(device="cuda").manual_seed(42)
+
+    variation = img2img_pipeline(
+        prompt=prompt,
+        negative_prompt=negative_prompt,
+        image=init_image,
+        strength=strength,
+        guidance_scale=guidance,
+        generator=generator
+    ).images[0]
+
+    variation.save(f"models/product_variation_{i + 1}.png")
+    variations.append(variation)
+
+# Loads a pretrained image-to-video diffusion pipeline.
+video_pipeline = DiffusionPipeline.from_pretrained(
+    "stabilityai/stable-video-diffusion-img2vid-xt",
+    torch_dtype=torch.float16,
+    variant="fp16"
+).to("cuda")
+
+# Generates short promotional video frames from the selected product variation.
+video_result = video_pipeline(
+    image=variations[1],
+    num_frames=25,
+    decode_chunk_size=8
+)
+
+video_frames = video_result.frames[0]
+
+# Exports the generated frames as a short animated promo clip.
+video_frames[0].save(
+    "models/product_promo.gif",
+    save_all=True,
+    append_images=video_frames[1:],
+    duration=100,
+    loop=0
+)
