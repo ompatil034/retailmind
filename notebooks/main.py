@@ -1727,3 +1727,195 @@ for passage in rag_result["supporting_passages"]:
 def support_chatbot(customer_question):
     result = rag_assistant(customer_question)
     return result["answer"]
+
+
+
+###DAY 20
+
+# Adds hybrid retrieval, cross-encoder re-ranking and RAGAS evaluation.
+import re
+from openai import AsyncOpenAI
+from sentence_transformers import CrossEncoder
+from ragas.llms import llm_factory
+from ragas.embeddings.base import embedding_factory
+from ragas.metrics.collections import Faithfulness, AnswerRelevancy
+
+# Loads the cross-encoder model used to re-rank retrieved passages.
+reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+# Searches chunks using simple keyword matching.
+def keyword_search(query, top_k=5):
+    query_words = set(re.findall(r"\w+", query.lower()))
+    results = []
+
+    for chunk in chunk_data:
+        chunk_words = set(re.findall(r"\w+", chunk["text"].lower()))
+        score = len(query_words.intersection(chunk_words))
+
+        if score > 0:
+            results.append({
+                "text": chunk["text"],
+                "metadata": chunk["metadata"],
+                "keyword_score": score
+            })
+
+    results.sort(
+        key=lambda result: result["keyword_score"],
+        reverse=True
+    )
+
+    return results[:top_k]
+
+# Combines vector and keyword search results.
+def hybrid_search(query, top_k=5):
+    vector_results = semantic_search(query, top_k=top_k)
+    keyword_results = keyword_search(query, top_k=top_k)
+
+    merged_results = {}
+
+    for result in vector_results + keyword_results:
+        merged_results[result["text"]] = result
+
+    return list(merged_results.values())
+
+# Re-ranks the hybrid search results and returns the best passages.
+def advanced_search(query, top_k=3):
+    candidates = hybrid_search(query, top_k=5)
+
+    if not candidates:
+        return []
+
+    pairs = [
+        [query, result["text"]]
+        for result in candidates
+    ]
+
+    scores = reranker.predict(pairs)
+
+    for result, score in zip(candidates, scores):
+        result["rerank_score"] = float(score)
+
+    candidates.sort(
+        key=lambda result: result["rerank_score"],
+        reverse=True
+    )
+
+    return candidates[:top_k]
+
+# Generates a grounded answer using the re-ranked passages.
+def advanced_rag_assistant(question, top_k=3):
+    retrieved_results = advanced_search(
+        question,
+        top_k=top_k
+    )
+
+    context_parts = []
+
+    for result in retrieved_results:
+        source = result["metadata"].get("source", "unknown")
+
+        context_parts.append(
+            f"Source: {source}\n"
+            f"Passage: {result['text']}"
+        )
+
+    context = "\n\n".join(context_parts)
+
+    response = rag_chain.invoke({
+        "context": context,
+        "question": question
+    })
+
+    return {
+        "answer": response.content,
+        "supporting_passages": retrieved_results
+    }
+
+# Creates a small evaluation set for the knowledge base.
+evaluation_questions = [
+    "What is the return policy?",
+    "How can a customer request a refund?",
+    "What products are available for casual use?",
+    "Which products are available in black?",
+    "What should a customer do if a product is damaged?"
+]
+
+# Configures the RAGAS judge model and embedding model.
+ragas_client = AsyncOpenAI()
+
+ragas_llm = llm_factory(
+    "gpt-4o-mini",
+    client=ragas_client
+)
+
+ragas_embeddings = embedding_factory(
+    "openai",
+    model="text-embedding-3-small",
+    client=ragas_client
+)
+
+faithfulness_metric = Faithfulness(
+    llm=ragas_llm
+)
+
+relevancy_metric = AnswerRelevancy(
+    llm=ragas_llm,
+    embeddings=ragas_embeddings
+)
+
+# Evaluates one RAG assistant using faithfulness and answer relevancy.
+async def evaluate_rag(assistant_function):
+    scores = []
+
+    for question in evaluation_questions:
+        result = assistant_function(question)
+
+        contexts = [
+            passage["text"]
+            for passage in result["supporting_passages"]
+        ]
+
+        faithfulness_result = await faithfulness_metric.ascore(
+            user_input=question,
+            response=result["answer"],
+            retrieved_contexts=contexts
+        )
+
+        relevancy_result = await relevancy_metric.ascore(
+            user_input=question,
+            response=result["answer"]
+        )
+
+        scores.append({
+            "question": question,
+            "faithfulness": faithfulness_result.value,
+            "answer_relevancy": relevancy_result.value
+        })
+
+    return pd.DataFrame(scores)
+
+# Compares the Day 19 baseline with the Day 20 advanced RAG pipeline.
+baseline_scores = await evaluate_rag(rag_assistant)
+advanced_scores = await evaluate_rag(advanced_rag_assistant)
+
+print("Day 19 Baseline Scores:")
+print(baseline_scores[["faithfulness", "answer_relevancy"]].mean())
+
+print("\nDay 20 Advanced RAG Scores:")
+print(advanced_scores[["faithfulness", "answer_relevancy"]].mean())
+
+# Saves the Day 20 evaluation results.
+baseline_scores.to_csv(
+    "models/day19_rag_scores.csv",
+    index=False
+)
+
+advanced_scores.to_csv(
+    "models/day20_rag_scores.csv",
+    index=False
+)
+
+# Replaces the previous assistant with the advanced RAG assistant.
+def support_chatbot(customer_question):
+    result = advanced_rag_assistant(customer_question)
+    return result["answer"]
