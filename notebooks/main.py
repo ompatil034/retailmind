@@ -1919,3 +1919,120 @@ advanced_scores.to_csv(
 def support_chatbot(customer_question):
     result = advanced_rag_assistant(customer_question)
     return result["answer"]
+
+
+
+###DAY 21
+
+
+# Imports the Day 21 tools for building an AI agent.
+from langchain.agents import create_agent
+from langchain_core.tools import tool
+
+# Loads the Online Retail II transactions dataset.
+orders_df = pd.read_excel("data/online_retail_II.xlsx")
+
+# Removes missing order and product IDs.
+orders_df = orders_df.dropna(subset=["Invoice", "StockCode"])
+
+orders_df["Invoice"] = orders_df["Invoice"].astype(str)
+orders_df["StockCode"] = orders_df["StockCode"].astype(str)
+
+# Creates a tool to look up orders using invoice numbers.
+@tool
+def check_order_status(invoice_number: str) -> str:
+    """Look up an order using its invoice number."""
+
+    order = orders_df[
+        orders_df["Invoice"] == invoice_number
+    ]
+
+    if order.empty:
+        return "Order not found."
+
+    products = order["Description"].dropna().unique().tolist()
+
+    return (
+        f"Order: {invoice_number}\n"
+        f"Products: {', '.join(products)}\n"
+        f"Order Date: {order['InvoiceDate'].iloc[0]}\n"
+        "Delivery status is not available in the dataset."
+    )
+
+# Creates a tool to check product inventory using stock codes.
+@tool
+def check_inventory(stock_code: str) -> str:
+    """Look up recorded product quantities using a stock code."""
+
+    product = orders_df[
+        orders_df["StockCode"] == stock_code
+    ]
+
+    if product.empty:
+        return "Product not found."
+
+    quantity = product["Quantity"].sum()
+
+    return (
+        f"Product: {product['Description'].iloc[0]}\n"
+        f"Stock Code: {stock_code}\n"
+        f"Net Recorded Quantity: {quantity}\n"
+        "Current inventory availability is not available in the dataset."
+    )
+
+# Creates a tool to answer product and policy questions using Day 20 RAG.
+@tool
+def search_knowledge_base(question: str) -> str:
+    """Answer product, store policy and FAQ questions using the knowledge base."""
+
+    result = advanced_rag_assistant(question)
+
+    return result["answer"]
+
+# Creates an agent that selects the correct tool for each question.
+retail_agent = create_agent(
+    model=rag_llm,
+    tools=[
+        check_order_status,
+        check_inventory,
+        search_knowledge_base
+    ],
+    system_prompt=(
+        "You are the RetailMind customer support assistant. "
+        "Use tools to answer order, inventory and policy questions. "
+        "Use multiple tools when needed. "
+        "Never invent order status, delivery status or inventory availability. "
+        "If information is unavailable, clearly say so."
+    )
+)
+
+# Runs the agent using the customer's question.
+def agent_support(question):
+    result = retail_agent.invoke({
+        "messages": [
+            {"role": "user", "content": question}
+        ]
+    })
+
+    return result["messages"][-1].content
+
+# Tests the agent with order, inventory and policy questions.
+print(agent_support("Check order 489434"))
+
+print(agent_support("Check inventory for stock code 85048"))
+
+print(agent_support("What is the return policy?"))
+
+# Tests a question requiring multiple tools.
+print(
+    agent_support(
+        "Check order 489434 and inventory for stock code 85048"
+    )
+)
+
+# Connects the Day 21 agent to the existing support chatbot.
+def support_chatbot(customer_question):
+    return agent_support(customer_question)
+
+
+    
