@@ -2035,4 +2035,156 @@ def support_chatbot(customer_question):
     return agent_support(customer_question)
 
 
-    
+
+###DAY 22
+
+
+# Imports LangGraph tools for multi-agent orchestration.
+from langgraph.graph import StateGraph, START, END
+from typing import TypedDict
+
+# Defines shared state for the agents.
+class RetailState(TypedDict):
+    question: str
+    tasks: list[str]
+    results: list[str]
+    answer: str
+
+# Creates a supervisor to decide which agents are needed.
+def supervisor(state: RetailState):
+    response = rag_llm.invoke(
+        "Choose the agents needed to answer this request. "
+        "Available agents: support, order, inventory. "
+        "Return only agent names separated by commas. "
+        "Use multiple agents when necessary.\n\n"
+        f"Request: {state['question']}"
+    )
+
+    tasks = [
+        task.strip().lower()
+        for task in response.content.split(",")
+        if task.strip().lower() in ["support", "order", "inventory"]
+    ]
+
+    return {
+        "tasks": list(dict.fromkeys(tasks)) or ["support"],
+        "results": []
+    }
+
+# Routes the workflow to the next required agent.
+def route_agent(state: RetailState):
+    if not state["tasks"]:
+        return "finalize"
+
+    return state["tasks"][0]
+
+# Uses the RAG assistant for product and policy questions.
+def support_agent(state: RetailState):
+    result = advanced_rag_assistant(state["question"])
+
+    return {
+        "results": state["results"] + [result["answer"]],
+        "tasks": state["tasks"][1:]
+    }
+
+# Uses the order lookup tool for order questions.
+def order_agent(state: RetailState):
+    response = rag_llm.bind_tools([check_order_status]).invoke(
+        "Use the order lookup tool for this request. "
+        "Do not invent an invoice number.\n\n"
+        f"{state['question']}"
+    )
+
+    results = []
+
+    for call in response.tool_calls:
+        if call["name"] == "check_order_status":
+            results.append(
+                check_order_status.invoke(call["args"])
+            )
+
+    return {
+        "results": state["results"] + (results or ["Order information unavailable."]),
+        "tasks": state["tasks"][1:]
+    }
+
+# Uses the inventory lookup tool for inventory questions.
+def inventory_agent(state: RetailState):
+    response = rag_llm.bind_tools([check_inventory]).invoke(
+        "Use the inventory lookup tool for this request. "
+        "Do not invent a stock code.\n\n"
+        f"{state['question']}"
+    )
+
+    results = []
+
+    for call in response.tool_calls:
+        if call["name"] == "check_inventory":
+            results.append(
+                check_inventory.invoke(call["args"])
+            )
+
+    return {
+        "results": state["results"] + (results or ["Inventory information unavailable."]),
+        "tasks": state["tasks"][1:]
+    }
+
+# Combines the agent results into one final answer.
+def finalize(state: RetailState):
+    response = rag_llm.invoke(
+        "Answer the customer using only these verified tool results. "
+        "Do not invent missing information.\n\n"
+        f"Question: {state['question']}\n"
+        f"Results: {state['results']}"
+    )
+
+    return {"answer": response.content}
+
+# Builds the multi-agent workflow graph.
+workflow = StateGraph(RetailState)
+
+workflow.add_node("supervisor", supervisor)
+workflow.add_node("support", support_agent)
+workflow.add_node("order", order_agent)
+workflow.add_node("inventory", inventory_agent)
+workflow.add_node("finalize", finalize)
+
+workflow.add_edge(START, "supervisor")
+
+workflow.add_conditional_edges(
+    "supervisor",
+    route_agent
+)
+
+for agent_name in ["support", "order", "inventory"]:
+    workflow.add_conditional_edges(
+        agent_name,
+        route_agent
+    )
+
+workflow.add_edge("finalize", END)
+
+# Compiles the Day 22 multi-agent workflow.
+retail_workflow = workflow.compile()
+
+# Runs the workflow for customer support requests.
+def multi_agent_support(question):
+    result = retail_workflow.invoke({
+        "question": question,
+        "tasks": [],
+        "results": [],
+        "answer": ""
+    })
+
+    return result["answer"]
+
+# Tests a request involving order and inventory agents.
+print(
+    multi_agent_support(
+        "Check order 489434 and inventory for stock code 85048"
+    )
+)
+
+# Connects the multi-agent workflow to the existing support chatbot.
+def support_chatbot(customer_question):
+    return multi_agent_support(customer_question)
